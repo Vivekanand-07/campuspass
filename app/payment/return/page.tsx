@@ -8,16 +8,26 @@ import { supabase } from "../../lib/supabase";
 type PaymentResult = {
   status: "checking" | "success" | "pending" | "failed";
   message: string;
+  registrationId?: string;
 };
 
 function PaymentReturnContent() {
   const searchParams = useSearchParams();
   const orderId = searchParams.get("order_id");
 
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<PaymentResult>({
     status: "checking",
-    message: "Checking your payment status…",
+    message: "Checking your payment status with Cashfree…",
   });
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem("campuspass-theme");
+    const initialTheme = savedTheme === "light" ? "light" : "dark";
+    setTheme(initialTheme);
+    document.documentElement.dataset.theme = initialTheme;
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,10 +37,15 @@ function PaymentReturnContent() {
         setResult({
           status: "failed",
           message:
-            "The payment order ID is missing. We could not check this payment.",
+            "The payment order ID is missing. We could not verify this payment.",
         });
         return;
       }
+
+      setResult({
+        status: "checking",
+        message: "Checking your payment status with Cashfree…",
+      });
 
       try {
         const {
@@ -72,22 +87,23 @@ function PaymentReturnContent() {
           setResult({
             status: "success",
             message:
-              "Payment verified successfully. Your booking is confirmed.",
+              "Payment verified server-side. Your booking and QR ticket are confirmed!",
+            registrationId:
+              typeof data.registrationId === "string"
+                ? data.registrationId
+                : undefined,
           });
-        } else if (
-          response.status === 202 ||
-          data.status === "pending"
-        ) {
+        } else if (response.status === 202 || data.status === "pending") {
           setResult({
             status: "pending",
             message:
-              "Your payment is still being processed. Please check again shortly.",
+              "Your payment is still being processed. Wait a moment and tap Check again.",
           });
         } else if (response.ok && data.status === "paid") {
           setResult({
             status: "pending",
             message:
-              "Payment was received, but your booking is not confirmed yet. Please do not pay again.",
+              "Payment was received, but your booking is still being confirmed. Please do not pay again.",
           });
         } else {
           setResult({
@@ -102,48 +118,46 @@ function PaymentReturnContent() {
           setResult({
             status: "pending",
             message:
-              "We could not check the payment right now. Please try again.",
+              "We couldn't reach the verification server right now. Please try again.",
           });
         }
       }
     }
 
-    checkPayment();
+    void checkPayment();
 
     return () => {
       cancelled = true;
     };
-  }, [orderId]);
+  }, [orderId, attempt]);
 
   const isSuccess = result.status === "success";
   const isPending =
     result.status === "pending" || result.status === "checking";
 
+  const alertClass = isSuccess
+    ? "is-success"
+    : result.status === "failed"
+      ? "is-error"
+      : "is-neutral";
+
   return (
-    <main
-      style={{
-        minHeight: "100vh",
-        display: "grid",
-        placeItems: "center",
-        padding: 24,
-        background: "#0b0b14",
-        color: "#f7f6ff",
-        fontFamily: "Arial, sans-serif",
-      }}
-    >
-      <section
-        style={{
-          width: "100%",
-          maxWidth: 520,
-          padding: 32,
-          borderRadius: 20,
-          border: "1px solid rgba(169,155,255,.28)",
-          background: "#151522",
-          textAlign: "center",
-          boxSizing: "border-box",
-        }}
-      >
-        <div style={{ fontSize: 48, marginBottom: 16 }}>
+    <main className="auth-shell" data-theme={theme}>
+      <div className="auth-glow auth-glow-one" aria-hidden="true" />
+      <div className="auth-glow auth-glow-two" aria-hidden="true" />
+
+      <section className="auth-card" style={{ textAlign: "center" }}>
+        <div
+          className="auth-header"
+          style={{ justifyContent: "center", marginBottom: 18 }}
+        >
+          <Link href="/" className="brand">
+            <span className="brand-icon">c.</span>
+            campus<span>pass</span>
+          </Link>
+        </div>
+
+        <div style={{ fontSize: 44, marginBottom: 10 }} aria-hidden="true">
           {result.status === "checking"
             ? "⏳"
             : isSuccess
@@ -154,37 +168,37 @@ function PaymentReturnContent() {
         </div>
 
         <p
-          style={{
-            margin: "0 0 10px",
-            color: "#a99bff",
-            fontSize: 12,
-            fontWeight: 800,
-            letterSpacing: 2,
-          }}
+          className="section-kicker"
+          style={{ marginBottom: 8, letterSpacing: "0.18em" }}
         >
-          CAMPUSPASS · PAYMENT STATUS
+          PAYMENT VERIFICATION
         </p>
 
-        <h1 style={{ margin: "0 0 16px", fontSize: 28 }}>
+        <h1 className="auth-title" style={{ marginTop: 4 }}>
           {result.status === "checking"
-            ? "Checking payment"
+            ? "Checking payment..."
             : isSuccess
-              ? "Payment successful!"
+              ? "Payment confirmed!"
               : isPending
                 ? "Payment processing"
                 : "Payment not confirmed"}
         </h1>
 
-        <p style={{ lineHeight: 1.7, color: "#c7c5d8" }}>
+        <div
+          role={result.status === "failed" ? "alert" : "status"}
+          className={`auth-alert ${alertClass}`}
+          style={{ marginTop: 18, textAlign: "left" }}
+        >
           {result.message}
-        </p>
+        </div>
 
         {orderId && (
           <p
             style={{
-              marginTop: 20,
+              marginTop: 16,
               fontSize: 12,
-              color: "#9c9aaf",
+              opacity: 0.72,
+              fontFamily: "var(--font-geist-mono), monospace",
               overflowWrap: "anywhere",
             }}
           >
@@ -192,39 +206,44 @@ function PaymentReturnContent() {
           </p>
         )}
 
-        {result.status === "pending" && (
-          <button
-            type="button"
-            onClick={() => window.location.reload()}
-            style={{
-              marginTop: 18,
-              padding: "12px 18px",
-              borderRadius: 10,
-              border: "1px solid #a99bff",
-              background: "rgba(169,155,255,.12)",
-              color: "#f7f6ff",
-              fontWeight: 700,
-              cursor: "pointer",
-            }}
-          >
-            Check again
-          </button>
-        )}
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: 10,
+            marginTop: 22,
+          }}
+        >
+          {result.status === "pending" && (
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={() => setAttempt((prev) => prev + 1)}
+              style={{ width: "100%", justifyContent: "center" }}
+            >
+              Check again
+            </button>
+          )}
 
-        <div style={{ marginTop: 26 }}>
+          {isSuccess && result.registrationId && (
+            <Link
+              href={`/ticket/${encodeURIComponent(result.registrationId)}`}
+              className="primary-button auth-submit"
+            >
+              Open my QR ticket ↗
+            </Link>
+          )}
+
           <Link
             href={isSuccess ? "/my-registrations" : "/"}
-            style={{
-              display: "inline-block",
-              padding: "12px 18px",
-              borderRadius: 10,
-              background: "#a99bff",
-              color: "#151522",
-              textDecoration: "none",
-              fontWeight: 800,
-            }}
+            className={
+              isSuccess && result.registrationId
+                ? "secondary-button"
+                : "primary-button auth-submit"
+            }
+            style={{ width: "100%", justifyContent: "center" }}
           >
-            {isSuccess ? "View my registrations" : "Back to CampusPass"}
+            {isSuccess ? "View all registrations" : "Back to CampusPass"}
           </Link>
         </div>
       </section>
@@ -236,17 +255,12 @@ export default function PaymentReturnPage() {
   return (
     <Suspense
       fallback={
-        <main
-          style={{
-            minHeight: "100vh",
-            display: "grid",
-            placeItems: "center",
-            background: "#0b0b14",
-            color: "#f7f6ff",
-            fontFamily: "Arial, sans-serif",
-          }}
-        >
-          Checking payment…
+        <main className="auth-shell">
+          <section className="auth-card" style={{ textAlign: "center" }}>
+            <p className="auth-subtitle" style={{ margin: 0 }}>
+              Checking payment…
+            </p>
+          </section>
         </main>
       }
     >

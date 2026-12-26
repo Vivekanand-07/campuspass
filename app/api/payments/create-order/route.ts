@@ -4,6 +4,7 @@ import { createClient as createSupabaseClient } from "@supabase/supabase-js";
 import { randomUUID } from "crypto";
 
 import { adminSupabase } from "../../../lib/admin";
+import { calculateCommission } from "../../../lib/commission";
 
 const clientId = process.env.CASHFREE_CLIENT_ID;
 const clientSecret = process.env.CASHFREE_CLIENT_SECRET;
@@ -12,9 +13,35 @@ const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
 const supabasePublishableKey =
   process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
-const siteUrl = (
-  process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000"
-).replace(/\/$/, "");
+function resolveSiteUrl(request: Request): string {
+  const configured = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+  if (configured) {
+    try {
+      return new URL(configured).origin;
+    } catch {
+      // Ignore malformed env var and fall back to request origin.
+    }
+  }
+
+  const forwardedHost = request.headers.get("x-forwarded-host")?.split(",")[0]?.trim();
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  if (forwardedHost && (forwardedProto === "https" || forwardedProto === "http")) {
+    try {
+      return new URL(`${forwardedProto}://${forwardedHost}`).origin;
+    } catch {
+      // Fall through to request.url origin.
+    }
+  }
+
+  try {
+    const reqOrigin = new URL(request.url).origin;
+    if (reqOrigin && reqOrigin !== "null") return reqOrigin;
+  } catch {
+    // Fall through to localhost fallback.
+  }
+
+  return "http://localhost:3000";
+}
 
 const cashfree =
   clientId && clientSecret
@@ -155,11 +182,10 @@ export async function POST(request: Request) {
       );
     }
 
-    // Calculate the total booking amount.
-    const amount = Number((ticketPrice * quantity).toFixed(2));
-
-    // Calculate the platform's 2% commission.
-    const platformFee = Number((amount * 0.02).toFixed(2));
+    // Calculate the total booking amount and 2% platform commission using integer paise math.
+    const rawAmount = Number((ticketPrice * quantity).toFixed(2));
+    const { totalAmount: amount, commission: platformFee } =
+      calculateCommission(rawAmount);
 
     const amountInPaise = Math.round(amount * 100);
 
@@ -185,6 +211,7 @@ export async function POST(request: Request) {
     }
 
     const orderId = `cp_${randomUUID().replace(/-/g, "")}`;
+    const siteUrl = resolveSiteUrl(request);
 
     const customerName =
       user.user_metadata?.full_name ||
