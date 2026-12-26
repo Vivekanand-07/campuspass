@@ -7,33 +7,28 @@ function BackButtonContent() {
   const pathname = usePathname();
   const router = useRouter();
 
-  // Homepage par back button mat dikhao.
-  if (pathname === "/") {
+  // Hide the floating back button on pages that already have their own navigation.
+  if (
+    pathname === "/" ||
+    pathname === "/login" ||
+    pathname === "/reset-password" ||
+    pathname === "/forgot-password"
+  ) {
     return null;
   }
 
   return (
-    <button
-      type="button"
-      onClick={() => router.back()}
-      aria-label="Go back"
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: "8px",
-        padding: "10px 14px",
-        border: "1px solid var(--border, #333)",
-        borderRadius: "12px",
-        background: "transparent",
-        color: "inherit",
-        cursor: "pointer",
-        fontSize: "14px",
-      }}
-    >
-      <span aria-hidden="true">←</span>
-      <span>Back</span>
-    </button>
+    <div className="cp-back-bar print:hidden">
+      <button
+        type="button"
+        onClick={() => router.back()}
+        aria-label="Go back"
+        className="cp-back-btn"
+      >
+        <span aria-hidden="true">←</span>
+        <span>Back</span>
+      </button>
+    </div>
   );
 }
 

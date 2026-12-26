@@ -102,6 +102,7 @@ export default function Home() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const settingsContainerRef = useRef<HTMLDivElement>(null);
   const profileContainerRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const [theme, setTheme] = useState<"dark" | "light">("dark");
   const [signingOut, setSigningOut] = useState(false);
 
@@ -127,6 +128,24 @@ export default function Home() {
     document.documentElement.dataset.theme = nextTheme;
     window.localStorage.setItem("campuspass-theme", nextTheme);
   }
+
+  useEffect(() => {
+    function handleSearchShortcut(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "center",
+        });
+        window.setTimeout(() => {
+          searchInputRef.current?.focus();
+        }, 120);
+      }
+    }
+
+    document.addEventListener("keydown", handleSearchShortcut);
+    return () => document.removeEventListener("keydown", handleSearchShortcut);
+  }, []);
 
   useEffect(() => {
     if (!settingsOpen && !profileOpen) return;
@@ -835,9 +854,12 @@ export default function Home() {
                     width: 250,
                     padding: 16,
                     borderRadius: 16,
-                    background: "#171725",
-                    border: "1px solid #353548",
-                    boxShadow: "0 12px 35px rgba(0,0,0,0.4)",
+                    background: theme === "dark" ? "#171725" : "#ffffff",
+                    border: `1px solid ${
+                      theme === "dark" ? "#353548" : "rgba(48, 42, 79, 0.16)"
+                    }`,
+                    color: theme === "dark" ? "#f7f6ff" : "#242238",
+                    boxShadow: "0 12px 35px rgba(0,0,0,0.28)",
                     zIndex: 100,
                   }}
                 >
@@ -847,7 +869,9 @@ export default function Home() {
                       alignItems: "center",
                       gap: 12,
                       paddingBottom: 14,
-                      borderBottom: "1px solid #353548",
+                      borderBottom: `1px solid ${
+                        theme === "dark" ? "#353548" : "rgba(48, 42, 79, 0.12)"
+                      }`,
                     }}
                   >
                     <div
@@ -871,7 +895,7 @@ export default function Home() {
                       <p
                         style={{
                           margin: 0,
-                          color: "#a99bff",
+                          color: theme === "dark" ? "#a99bff" : "#6c57c7",
                           fontWeight: 700,
                           fontSize: 13,
                         }}
@@ -882,7 +906,7 @@ export default function Home() {
                       <p
                         style={{
                           margin: "5px 0 0",
-                          color: "#c5c4d1",
+                          color: theme === "dark" ? "#c5c4d1" : "#626176",
                           fontSize: 12,
                           overflowWrap: "anywhere",
                         }}
@@ -901,9 +925,11 @@ export default function Home() {
                       marginTop: 14,
                       padding: "11px 12px",
                       borderRadius: 10,
-                      border: "1px solid #414154",
+                      border: `1px solid ${
+                        theme === "dark" ? "#414154" : "rgba(48, 42, 79, 0.2)"
+                      }`,
                       background: "transparent",
-                      color: "#ffffff",
+                      color: theme === "dark" ? "#ffffff" : "#242238",
                       textAlign: "left",
                       fontSize: 14,
                       cursor: signingOut ? "wait" : "pointer",
@@ -926,11 +952,11 @@ export default function Home() {
               </Link>
 
               <Link
-                href="/login"
+                href="/login?mode=signup"
                 className="nav-button"
                 style={{ textDecoration: "none" }}
               >
-                Sign up ↗️
+                Sign up <span aria-hidden="true">↗</span>
               </Link>
             </>
           )}
@@ -957,68 +983,37 @@ export default function Home() {
 
           <div className="hero-actions">
             <a className="primary-button" href="#events">
-              Explore events <span>↗️</span>
+              Explore events <span aria-hidden="true">↗</span>
             </a>
             <a className="secondary-button" href="#how-it-works">
               How it works
             </a>
           </div>
 
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
-              gap: 12,
-              width: "100%",
-              maxWidth: 540,
-              marginTop: 24,
-            }}
-          >
+          <div className="portal-grid">
             <Link
               href="/login?role=student"
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                padding: 18,
-                borderRadius: 16,
-                border: "1px solid #a99bff",
-                background: "rgba(169, 155, 255, 0.08)",
-                color: "inherit",
-                textDecoration: "none",
-                transition: "transform 160ms ease, background 160ms ease",
-              }}
+              className="portal-card portal-card-student"
             >
-              <span style={{ fontSize: 25 }} aria-hidden="true">
+              <span style={{ fontSize: 24 }} aria-hidden="true">
                 🎓
               </span>
-              <strong style={{ fontSize: 16 }}>Student Portal ↗</strong>
-              <span style={{ fontSize: 13, lineHeight: 1.5, opacity: 0.8 }}>
-                Discover events, register, and keep track of your plans.
+              <strong>Student Portal ↗</strong>
+              <span>
+                Discover events, grab QR tickets, and track your plans.
               </span>
             </Link>
 
             <Link
               href="/login?role=organizer"
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-                padding: 18,
-                borderRadius: 16,
-                border: "1px solid rgba(255,255,255,0.2)",
-                background: "rgba(255,255,255,0.035)",
-                color: "inherit",
-                textDecoration: "none",
-                transition: "transform 160ms ease, background 160ms ease",
-              }}
+              className="portal-card portal-card-organizer"
             >
-              <span style={{ fontSize: 25 }} aria-hidden="true">
+              <span style={{ fontSize: 24 }} aria-hidden="true">
                 🗓️
               </span>
-              <strong style={{ fontSize: 16 }}>Organizer Portal ↗</strong>
-              <span style={{ fontSize: 13, lineHeight: 1.5, opacity: 0.8 }}>
-                Submit campus events and manage your event activity.
+              <strong>Organizer Portal ↗</strong>
+              <span>
+                Publish campus events, verify QR passes, and manage bookings.
               </span>
             </Link>
           </div>
@@ -1068,7 +1063,7 @@ export default function Home() {
           </div>
 
           <div className="floating-label label-bottom">
-            <span>↗️</span> Your next favourite memory
+            <span aria-hidden="true">↗</span> Your next favourite memory
           </div>
 
           <div className="art-caption">
@@ -1094,6 +1089,7 @@ export default function Home() {
           <div className="search-box">
             <span>⌕</span>
             <input
+              ref={searchInputRef}
               aria-label="Search events"
               placeholder="Search events or venues..."
               value={search}
@@ -1177,7 +1173,7 @@ export default function Home() {
                   <div className="event-card-body">
                     <div className="event-meta">
                       <span>◷ {formatted.time}</span>
-                      <span>↗️ CAMPUS EVENT</span>
+                      <span>↗ CAMPUS EVENT</span>
                     </div>
 
                     <h3>{event.title}</h3>
@@ -1207,7 +1203,7 @@ export default function Home() {
                           setRegistrationError(false);
                         }}
                       >
-                        View details ↗️
+                        View details <span aria-hidden="true">↗</span>
                       </button>
                     </div>
                   </div>
@@ -1477,6 +1473,22 @@ export default function Home() {
                     ? "Registration complete ✓"
                     : "Register for event"}
             </button>
+
+            {!isPaidEvent(selectedEvent) &&
+              registeredEventIds.includes(selectedEvent.id) && (
+                <Link
+                  href="/my-registrations"
+                  className="secondary-button"
+                  style={{
+                    width: "100%",
+                    marginTop: 10,
+                    justifyContent: "center",
+                    borderColor: "rgba(169,155,255,.45)",
+                  }}
+                >
+                  Open my QR ticket ↗
+                </Link>
+              )}
 
             <button
               type="button"

@@ -629,13 +629,30 @@ export default function OrganizerPage() {
       </section>
 
       <style jsx global>{`
+        .organizer-shell .text-cyan-400,
+        .organizer-shell .text-cyan-300 {
+          color: #a99bff !important;
+        }
+        .organizer-shell .bg-cyan-400 {
+          background-color: #a99bff !important;
+          color: #141222 !important;
+        }
+        .organizer-shell .hover\\:bg-cyan-300:hover {
+          background-color: #beb2ff !important;
+        }
+        .organizer-shell .bg-cyan-400\\/10 {
+          background-color: rgba(169, 155, 255, 0.14) !important;
+        }
+        .organizer-shell .focus\\:border-cyan-400:focus {
+          border-color: #a99bff !important;
+        }
         html[data-theme="light"] .organizer-shell {
           background: #f7f6fc !important;
           color: #201d2b !important;
         }
         html[data-theme="light"] .organizer-shell header {
           border-color: #e7e2f2 !important;
-          background: rgba(255, 255, 255, 0.88);
+          background: rgba(255, 255, 255, 0.94);
         }
         html[data-theme="light"] .organizer-shell .text-slate-300,
         html[data-theme="light"] .organizer-shell .text-slate-400,
@@ -646,7 +663,7 @@ export default function OrganizerPage() {
         html[data-theme="light"] .organizer-shell .border-white\\/15 {
           border-color: #e2dced !important;
         }
-        html[data-theme="light"] .organizer-shell .bg-white\\/\$begin:math:display$0\\\\\.04\\$end:math:display$,
+        html[data-theme="light"] .organizer-shell .bg-white\\/\\[0\\.04\\],
         html[data-theme="light"] .organizer-shell .bg-white\\/5,
         html[data-theme="light"] .organizer-shell .bg-white\\/10 {
           background-color: #ffffff !important;
@@ -665,8 +682,9 @@ export default function OrganizerPage() {
         html[data-theme="light"] .organizer-shell .hover\\:bg-white\\/10:hover {
           background-color: #f0ecfa !important;
         }
-        html[data-theme="light"] .organizer-shell .text-cyan-400 {
-          color: #7660c9 !important;
+        html[data-theme="light"] .organizer-shell .text-cyan-400,
+        html[data-theme="light"] .organizer-shell .text-cyan-300 {
+          color: #6c57c7 !important;
         }
         html[data-theme="light"] .organizer-shell .text-emerald-300 {
           color: #16784d !important;

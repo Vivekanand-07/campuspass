@@ -1,8 +1,8 @@
-
 "use client";
 
 import { use, useEffect, useState } from "react";
 import Link from "next/link";
+import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "../../lib/supabase";
 
 type TicketEvent = {
@@ -57,6 +57,8 @@ function withTimeout<T>(
 export default function TicketPage({ params }: TicketPageProps) {
   const { ticketId } = use(params);
 
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [qrOrigin, setQrOrigin] = useState("");
   const [event, setEvent] = useState<TicketEvent | null>(null);
   const [booking, setBooking] = useState<Booking | null>(null);
   const [ticketQuantity, setTicketQuantity] = useState(1);
@@ -66,6 +68,16 @@ export default function TicketPage({ params }: TicketPageProps) {
   const [message, setMessage] = useState("");
   const [checkInMessage, setCheckInMessage] = useState("");
   const [checkInError, setCheckInError] = useState(false);
+
+  useEffect(() => {
+    const savedTheme = window.localStorage.getItem("campuspass-theme");
+    const initialTheme = savedTheme === "light" ? "light" : "dark";
+    setTheme(initialTheme);
+    document.documentElement.dataset.theme = initialTheme;
+
+    const configuredOrigin = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+    setQrOrigin((configuredOrigin || window.location.origin).replace(/\/$/, ""));
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -104,10 +116,7 @@ export default function TicketPage({ params }: TicketPageProps) {
         const eventIdFromUrl = urlParams.get("eventId");
         const quantityFromUrl = Number(urlParams.get("ticketQuantity"));
 
-        if (
-          Number.isFinite(quantityFromUrl) &&
-          quantityFromUrl > 0
-        ) {
+        if (Number.isFinite(quantityFromUrl) && quantityFromUrl > 0) {
           setTicketQuantity(Math.floor(quantityFromUrl));
         }
 
@@ -116,8 +125,6 @@ export default function TicketPage({ params }: TicketPageProps) {
 
         // If eventId is missing from the QR, try finding the booking first.
         if (!eventId) {
-          console.info("[CampusPass ticket] QR has no eventId; looking up booking.");
-
           const { data, error } = await withTimeout(
             supabase
               .from("registrations")
@@ -132,10 +139,7 @@ export default function TicketPage({ params }: TicketPageProps) {
           if (!active || completed) return;
 
           if (error) {
-            console.error("[CampusPass ticket] Booking lookup failed:", error);
-            finishWithError(
-              `Booking lookup failed: ${error.message}`
-            );
+            finishWithError(`Booking lookup failed: ${error.message}`);
             return;
           }
 
@@ -151,16 +155,10 @@ export default function TicketPage({ params }: TicketPageProps) {
         }
 
         if (!eventId) {
-          finishWithError(
-            "This QR code does not contain a valid event ID."
-          );
+          finishWithError("This QR code does not contain a valid event ID.");
           return;
         }
 
-        console.info("[CampusPass ticket] Loading event:", eventId);
-
-        // Event details are loaded separately so the page can show the
-        // precise error if public event access or the network fails.
         const { data: eventData, error: eventError } = await withTimeout(
           supabase
             .from("events")
@@ -175,7 +173,6 @@ export default function TicketPage({ params }: TicketPageProps) {
         if (!active || completed) return;
 
         if (eventError) {
-          console.error("[CampusPass ticket] Event query failed:", eventError);
           finishWithError(
             `We couldn't load the event: ${eventError.message}. Check the events table permissions and your Supabase connection.`
           );
@@ -195,9 +192,7 @@ export default function TicketPage({ params }: TicketPageProps) {
         completed = true;
         setLoading(false);
 
-        console.info("[CampusPass ticket] Event loaded successfully.");
-
-        // Booking details are optional for displaying event information.
+        // Booking details are loaded separately so students & guests still see event info.
         if (!loadedBooking) {
           try {
             const { data, error } = await withTimeout(
@@ -213,18 +208,13 @@ export default function TicketPage({ params }: TicketPageProps) {
 
             if (!active) return;
 
-            if (error) {
-              console.warn(
-                "[CampusPass ticket] Booking details unavailable:",
-                error
-              );
-            } else if (data) {
+            if (!error && data) {
               loadedBooking = data as Booking;
             }
-          } catch (error) {
+          } catch (err) {
             console.warn(
               "[CampusPass ticket] Booking lookup did not finish:",
-              error
+              err
             );
           }
         }
@@ -236,7 +226,7 @@ export default function TicketPage({ params }: TicketPageProps) {
           );
         }
 
-        // Organizer verification must not prevent a ticket from displaying.
+        // Verify whether the signed-in user is the assigned organizer for this event.
         try {
           const {
             data: { user },
@@ -264,25 +254,19 @@ export default function TicketPage({ params }: TicketPageProps) {
             "Organizer profile lookup"
           );
 
-          if (
-            active &&
-            !profileError &&
-            profile?.role === "organizer"
-          ) {
+          if (active && !profileError && profile?.role === "organizer") {
             setIsAssignedOrganizer(true);
           }
-        } catch (error) {
+        } catch (err) {
           console.warn(
             "[CampusPass ticket] Organizer verification unavailable:",
-            error
+            err
           );
         }
-      } catch (error) {
-        console.error("[CampusPass ticket] Loading failed:", error);
-
+      } catch (err) {
         finishWithError(
-          error instanceof Error
-            ? error.message
+          err instanceof Error
+            ? err.message
             : "An unexpected error occurred while loading this ticket."
         );
       }
@@ -327,32 +311,27 @@ export default function TicketPage({ params }: TicketPageProps) {
           ? {
               ...previous,
               checked_in: true,
-              checked_in_at:
-                result.checked_in_at ?? previous.checked_in_at,
+              checked_in_at: result.checked_in_at ?? previous.checked_in_at,
             }
           : previous
       );
 
-      setTicketQuantity(
-        Math.max(1, Number(result.ticket_quantity) || 1)
-      );
+      setTicketQuantity(Math.max(1, Number(result.ticket_quantity) || 1));
 
       setCheckInMessage(
         result.status === "already_checked_in"
           ? "This booking has already been checked in."
           : `Check-in successful! ${result.ticket_quantity} ticket(s) checked in for ${result.event_title}.`
       );
-    } catch (error) {
-      console.error("[CampusPass ticket] Check-in failed:", error);
+    } catch (err) {
       setCheckInError(true);
-
       setCheckInMessage(
-        error instanceof Error
-          ? error.message.includes("assigned event organizer")
+        err instanceof Error
+          ? err.message.includes("assigned event organizer")
             ? "Access denied. Only the assigned event organizer can check in this booking."
-            : error.message.includes("sign in")
+            : err.message.includes("sign in")
               ? "Please sign in with the assigned organizer account."
-              : `Check-in failed: ${error.message}`
+              : `Check-in failed: ${err.message}`
           : "Check-in failed. Please try again."
       );
     } finally {
@@ -380,112 +359,246 @@ export default function TicketPage({ params }: TicketPageProps) {
     return `CP-${id.replace(/-/g, "").toUpperCase()}`;
   }
 
-  return (
-    <main className="min-h-screen bg-slate-950 px-5 py-10 text-white">
-      <div className="mx-auto max-w-xl">
-        <Link href="/" className="text-2xl font-black tracking-tight">
-          Campus<span className="text-cyan-400">Pass</span>
-        </Link>
+  const qrValue =
+    qrOrigin && event
+      ? `${qrOrigin}/ticket/${encodeURIComponent(ticketId)}?eventId=${encodeURIComponent(event.id)}&ticketQuantity=${ticketQuantity}`
+      : "";
 
-        <p className="mt-2 text-sm font-semibold uppercase tracking-[0.2em] text-cyan-400">
+  const isLight = theme === "light";
+
+  return (
+    <main
+      className={`min-h-screen px-4 py-8 sm:px-5 sm:py-10 ${
+        isLight ? "bg-[#f7f6fc] text-[#242238]" : "bg-[#0b0c16] text-white"
+      }`}
+    >
+      <div className="mx-auto max-w-xl">
+        <div className="flex items-center justify-between gap-3">
+          <Link href="/" className="brand">
+            <span className="brand-icon">c.</span>
+            campus<span>pass</span>
+          </Link>
+
+          <Link
+            href="/my-registrations"
+            className={`rounded-xl border px-3.5 py-2 text-xs font-semibold transition print:hidden ${
+              isLight
+                ? "border-slate-300 text-slate-700 hover:border-violet-400"
+                : "border-white/15 text-slate-200 hover:border-[#a99bff]"
+            }`}
+          >
+            My Registrations
+          </Link>
+        </div>
+
+        <p
+          className={`mt-5 text-xs font-extrabold uppercase tracking-[0.2em] ${
+            isLight ? "text-[#7867c7]" : "text-[#a99bff]"
+          }`}
+        >
           Digital event ticket
         </p>
 
         {loading ? (
           <div
             role="status"
-            className="mt-8 rounded-2xl border border-white/10 bg-white/5 p-6 text-slate-300"
+            className={`mt-6 rounded-2xl border p-6 ${
+              isLight
+                ? "border-slate-200 bg-white text-slate-600"
+                : "border-white/10 bg-white/5 text-slate-300"
+            }`}
           >
             Loading ticket details...
           </div>
         ) : message ? (
           <div
             role="alert"
-            className="mt-8 rounded-2xl border border-amber-300/30 bg-amber-300/10 p-6"
+            className={`mt-6 rounded-2xl border p-6 ${
+              isLight
+                ? "border-amber-300 bg-amber-50 text-amber-900"
+                : "border-amber-300/30 bg-amber-300/10 text-amber-100"
+            }`}
           >
             <h1 className="text-xl font-bold">Ticket could not be loaded</h1>
-            <p className="mt-3 break-words text-amber-100">{message}</p>
+            <p className="mt-3 break-words">{message}</p>
 
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="mt-5 rounded-xl bg-cyan-400 px-5 py-3 font-bold text-slate-950"
-            >
-              Retry
-            </button>
+            <div className="mt-5 flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="rounded-xl bg-[#a99bff] px-5 py-2.5 text-sm font-bold text-[#141222]"
+              >
+                Retry
+              </button>
 
-            <Link
-              href="/my-registrations"
-              className="ml-3 mt-5 inline-flex rounded-xl border border-white/20 px-5 py-3 font-bold text-white"
-            >
-              My Registrations
-            </Link>
+              <Link
+                href="/my-registrations"
+                className={`inline-flex rounded-xl border px-5 py-2.5 text-sm font-bold ${
+                  isLight
+                    ? "border-slate-300 text-slate-800"
+                    : "border-white/20 text-white"
+                }`}
+              >
+                My Registrations
+              </Link>
+            </div>
           </div>
         ) : event ? (
-          <article className="campuspass-ticket mt-8 overflow-hidden rounded-3xl border border-cyan-300/40 bg-slate-900 shadow-2xl shadow-cyan-950/30">
-            <div className="flex items-center justify-between gap-3 border-b border-dashed border-white/15 bg-cyan-400/10 px-6 py-5">
-              <span className="text-xs font-black uppercase tracking-[0.18em] text-cyan-300">
+          <article
+            className={`campuspass-ticket mt-6 overflow-hidden rounded-3xl border shadow-2xl ${
+              isLight
+                ? "border-violet-200 bg-white shadow-violet-900/10"
+                : "border-[#a99bff]/35 bg-[#141526] shadow-black/50"
+            }`}
+          >
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 border-b border-dashed px-6 py-5 ${
+                isLight
+                  ? "border-violet-200 bg-violet-50"
+                  : "border-white/15 bg-[#a99bff]/10"
+              }`}
+            >
+              <span
+                className={`text-xs font-black uppercase tracking-[0.18em] ${
+                  isLight ? "text-[#6b59bd]" : "text-[#c4b8ff]"
+                }`}
+              >
                 CampusPass · Digital Ticket
               </span>
 
               <span
                 className={`rounded-full px-3 py-1 text-xs font-bold ${
                   booking?.checked_in
-                    ? "bg-emerald-400/10 text-emerald-300"
-                    : "bg-white/10 text-slate-300"
+                    ? isLight
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-emerald-400/15 text-emerald-300"
+                    : isLight
+                      ? "bg-violet-100 text-violet-800"
+                      : "bg-white/10 text-slate-200"
                 }`}
               >
-                {booking?.checked_in ? "✓ Checked in" : "Ticket opened"}
+                {booking?.checked_in ? "✓ Checked in" : "✓ Ready for entry"}
               </span>
             </div>
 
             <div className="p-6">
-              <span className="inline-flex rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-slate-200">
+              <span
+                className={`inline-flex rounded-full px-3 py-1 text-xs font-semibold ${
+                  isLight
+                    ? "bg-violet-100 text-violet-800"
+                    : "bg-white/10 text-slate-200"
+                }`}
+              >
                 {event.category || "Campus event"}
               </span>
 
-              <h1 className="mt-4 text-3xl font-black">{event.title}</h1>
+              <h1 className="mt-4 text-3xl font-black tracking-tight">
+                {event.title}
+              </h1>
 
-              <p className="mt-3 text-sm leading-6 text-slate-300">
+              <p
+                className={`mt-3 text-sm leading-6 ${
+                  isLight ? "text-slate-600" : "text-slate-300"
+                }`}
+              >
                 {event.description || "No event description provided."}
               </p>
 
-              <div className="mt-6 space-y-3 text-sm text-slate-200">
+              <div
+                className={`mt-5 space-y-2.5 text-sm ${
+                  isLight ? "text-slate-700" : "text-slate-200"
+                }`}
+              >
                 <p>📅 {formatDate(event.starts_at)}</p>
                 <p>📍 {event.venue || "Venue to be announced"}</p>
               </div>
 
-              <div className="mt-6 rounded-2xl border border-cyan-300/40 bg-cyan-400/5 p-4">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
-                  Booking quantity
-                </p>
-                <p className="mt-2 text-2xl font-black text-cyan-200">
-                  {ticketQuantity}{" "}
-                  <span className="text-base font-semibold">
-                    {ticketQuantity === 1 ? "ticket" : "tickets"}
-                  </span>
-                </p>
-                <p className="mt-1 text-xs text-slate-400">
-                  One booking QR covers this entire quantity.
-                </p>
+              <div
+                className={`mt-6 flex flex-col items-center gap-4 rounded-2xl border p-5 sm:flex-row ${
+                  isLight
+                    ? "border-violet-200 bg-violet-50/70"
+                    : "border-[#a99bff]/30 bg-[#0d0e1a]"
+                }`}
+              >
+                <div className="shrink-0 rounded-2xl bg-white p-3 shadow-md">
+                  {qrValue ? (
+                    <QRCodeSVG
+                      value={qrValue}
+                      size={140}
+                      level="M"
+                      includeMargin={false}
+                      bgColor="#FFFFFF"
+                      fgColor="#11101D"
+                      title={`QR code for ${event.title}`}
+                    />
+                  ) : (
+                    <div className="flex h-[140px] w-[140px] items-center justify-center text-xs text-slate-500">
+                      Loading QR...
+                    </div>
+                  )}
+                </div>
+
+                <div className="min-w-0 text-center sm:text-left">
+                  <p
+                    className={`text-xs font-semibold uppercase tracking-[0.16em] ${
+                      isLight ? "text-[#6b59bd]" : "text-[#a99bff]"
+                    }`}
+                  >
+                    Booking quantity
+                  </p>
+                  <p className="mt-1 text-2xl font-black">
+                    {ticketQuantity}{" "}
+                    <span className="text-base font-semibold opacity-80">
+                      {ticketQuantity === 1 ? "ticket" : "tickets"}
+                    </span>
+                  </p>
+                  <p
+                    className={`mt-2 text-xs leading-5 ${
+                      isLight ? "text-slate-600" : "text-slate-400"
+                    }`}
+                  >
+                    One QR pass covers this entire booking quantity. Only the
+                    assigned event organizer can mark it checked in.
+                  </p>
+                </div>
               </div>
 
-              <div className="mt-6 rounded-2xl border border-dashed border-cyan-300/40 bg-slate-950/70 p-4">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-400">
+              <div
+                className={`mt-4 rounded-2xl border border-dashed p-4 ${
+                  isLight
+                    ? "border-violet-300 bg-violet-50"
+                    : "border-[#a99bff]/35 bg-[#0b0c16]/80"
+                }`}
+              >
+                <p
+                  className={`text-xs font-semibold uppercase tracking-[0.16em] ${
+                    isLight ? "text-slate-600" : "text-slate-400"
+                  }`}
+                >
                   Unique ticket ID
                 </p>
-                <p className="mt-2 break-all font-mono text-sm font-bold tracking-wide text-cyan-200">
+                <p
+                  className={`mt-1.5 break-all font-mono text-sm font-bold tracking-wide ${
+                    isLight ? "text-[#6b59bd]" : "text-[#c4b8ff]"
+                  }`}
+                >
                   {formatTicketId(ticketId)}
                 </p>
               </div>
 
               {booking?.checked_in && (
-                <div className="mt-5 rounded-xl border border-emerald-300/30 bg-emerald-400/10 p-4">
-                  <p className="font-bold text-emerald-300">
+                <div
+                  className={`mt-5 rounded-xl border p-4 ${
+                    isLight
+                      ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                      : "border-emerald-300/30 bg-emerald-400/10 text-emerald-200"
+                  }`}
+                >
+                  <p className="font-bold">
                     This booking has already been checked in.
                   </p>
                   {booking.checked_in_at && (
-                    <p className="mt-1 text-sm text-emerald-100/80">
+                    <p className="mt-1 text-sm opacity-85">
                       Checked in at: {formatDate(booking.checked_in_at)}
                     </p>
                   )}
@@ -497,8 +610,12 @@ export default function TicketPage({ params }: TicketPageProps) {
                   role="status"
                   className={`mt-5 rounded-xl border p-4 text-sm ${
                     checkInError
-                      ? "border-red-300/30 bg-red-400/10 text-red-200"
-                      : "border-emerald-300/30 bg-emerald-400/10 text-emerald-200"
+                      ? isLight
+                        ? "border-red-300 bg-red-50 text-red-800"
+                        : "border-red-300/30 bg-red-400/10 text-red-200"
+                      : isLight
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-emerald-300/30 bg-emerald-400/10 text-emerald-200"
                   }`}
                 >
                   {checkInMessage}
@@ -507,8 +624,12 @@ export default function TicketPage({ params }: TicketPageProps) {
 
               {isAssignedOrganizer && booking && (
                 <div className="mt-6 print:hidden">
-                  <p className="mb-3 text-sm text-slate-400">
-                    Organizer controls
+                  <p
+                    className={`mb-2.5 text-xs font-bold uppercase tracking-[0.16em] ${
+                      isLight ? "text-slate-500" : "text-slate-400"
+                    }`}
+                  >
+                    Organizer check-in controls
                   </p>
                   <button
                     type="button"
@@ -522,36 +643,48 @@ export default function TicketPage({ params }: TicketPageProps) {
                         ? "Already checked in"
                         : "✓ Check in this booking"}
                   </button>
-                  <p className="mt-2 text-xs text-slate-400">
-                    This checks in the entire booking quantity, not individual
-                    tickets.
+                  <p
+                    className={`mt-2 text-xs ${
+                      isLight ? "text-slate-500" : "text-slate-400"
+                    }`}
+                  >
+                    This atomically marks the entire booking as checked in to
+                    prevent duplicate entry.
                   </p>
                 </div>
               )}
 
               {!isAssignedOrganizer && (
-                <p className="mt-5 text-sm text-slate-400">
-                  Keep this ticket for event entry. Only the assigned event
-                  organizer can check in this booking.
+                <p
+                  className={`mt-5 text-xs leading-5 ${
+                    isLight ? "text-slate-500" : "text-slate-400"
+                  }`}
+                >
+                  Keep this ticket ready at the entrance. Only the assigned
+                  event organizer can verify and check in this booking.
                 </p>
               )}
 
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="mt-6 w-full rounded-xl bg-cyan-400 px-4 py-3 font-bold text-slate-950 hover:bg-cyan-300 print:hidden"
+                className="mt-6 w-full rounded-xl bg-[#a99bff] px-4 py-3 font-bold text-[#141222] transition hover:brightness-105 print:hidden"
               >
-                🖨️ Print ticket
+                🖨️ Print QR ticket
               </button>
             </div>
           </article>
         ) : (
-          <div className="mt-8 rounded-2xl border border-white/10 bg-white/5 p-6 text-slate-300">
+          <div className="mt-6 rounded-2xl border border-white/10 bg-white/5 p-6 text-slate-300">
             No ticket details are available.
           </div>
         )}
 
-        <p className="mt-6 text-center text-xs text-slate-500">
+        <p
+          className={`mt-6 text-center text-xs ${
+            isLight ? "text-slate-500" : "text-slate-500"
+          }`}
+        >
           CampusPass · Keep campus events connected.
         </p>
       </div>
@@ -561,16 +694,13 @@ export default function TicketPage({ params }: TicketPageProps) {
           body {
             background: white !important;
           }
-
           body * {
             visibility: hidden !important;
           }
-
           .campuspass-ticket,
           .campuspass-ticket * {
             visibility: visible !important;
           }
-
           .campuspass-ticket {
             position: absolute !important;
             inset: 0 auto auto 0 !important;

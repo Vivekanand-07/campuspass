@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { QRCodeSVG } from "qrcode.react";
 import { supabase } from "../lib/supabase";
 
-type Event = {
+type EventTicket = {
   id: string;
   title: string;
   description: string | null;
@@ -15,25 +16,50 @@ type Event = {
   ends_at: string | null;
   ticketId: string;
   ticketQuantity: number;
+  checkedIn: boolean;
+  checkedInAt: string | null;
+};
+
+type RegistrationRow = {
+  id: string;
+  event_id: string;
+  ticket_quantity: number | null;
+  checked_in?: boolean | null;
+  checked_in_at?: string | null;
 };
 
 export default function MyRegistrationsPage() {
   const router = useRouter();
 
-  const [events, setEvents] = useState<Event[]>([]);
+  const [events, setEvents] = useState<EventTicket[]>([]);
   const [loading, setLoading] = useState(true);
   const [errorMessage, setErrorMessage] = useState("");
   const [userEmail, setUserEmail] = useState("");
   const [ticketToPrint, setTicketToPrint] = useState<string | null>(null);
-  const [theme, setTheme] = useState<"dark" | "light">("light");
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [qrOrigin, setQrOrigin] = useState("");
 
-  // Reuse the same saved theme preference as the homepage Settings menu.
+  // Reuse the same saved theme preference as the homepage Settings menu
+  // and compute the public origin safely on the client (no hydration mismatch).
   useEffect(() => {
     const savedTheme = window.localStorage.getItem("campuspass-theme");
     const initialTheme = savedTheme === "light" ? "light" : "dark";
     setTheme(initialTheme);
     document.documentElement.dataset.theme = initialTheme;
+
+    const configuredOrigin = process.env.NEXT_PUBLIC_SITE_URL?.trim();
+    const resolvedOrigin = (
+      configuredOrigin || window.location.origin
+    ).replace(/\/$/, "");
+    setQrOrigin(resolvedOrigin);
   }, []);
+
+  function toggleTheme() {
+    const nextTheme = theme === "dark" ? "light" : "dark";
+    setTheme(nextTheme);
+    document.documentElement.dataset.theme = nextTheme;
+    window.localStorage.setItem("campuspass-theme", nextTheme);
+  }
 
   useEffect(() => {
     let active = true;
@@ -55,27 +81,41 @@ export default function MyRegistrationsPage() {
       const user = sessionData.session.user;
       setUserEmail(user.email ?? "");
 
-      // Read the registration record ID as the unique ticket identifier.
+      // Read registration rows including check-in status for digital QR tickets.
       const { data: registrations, error: registrationsError } =
         await supabase
           .from("registrations")
-          .select("id, event_id, ticket_quantity")
+          .select("id, event_id, ticket_quantity, checked_in, checked_in_at")
           .eq("student_id", user.id);
 
       if (!active) return;
 
+      let allRegistrations: RegistrationRow[] = [];
+
       if (registrationsError) {
-        console.error("Could not load registrations:", registrationsError);
-        setErrorMessage(
-          "We couldn't load your registrations. Please try again."
-        );
-        setLoading(false);
-        return;
+        // Fallback if check-in columns are not readable or not yet present.
+        const { data: basicRegistrations, error: basicError } = await supabase
+          .from("registrations")
+          .select("id, event_id, ticket_quantity")
+          .eq("student_id", user.id);
+
+        if (!active) return;
+
+        if (basicError) {
+          console.error("Could not load registrations:", basicError);
+          setErrorMessage(
+            "We couldn't load your registrations. Please try again."
+          );
+          setLoading(false);
+          return;
+        }
+
+        allRegistrations = (basicRegistrations ?? []) as RegistrationRow[];
+      } else {
+        allRegistrations = (registrations ?? []) as RegistrationRow[];
       }
 
-      // Keep every registration row. A student can book the same event
-      // more than once, and each booking must have its own QR code.
-      const allRegistrations = registrations ?? [];
+      // Keep every registration row. Each booking gets its own QR ticket.
       const eventIds = [...new Set(allRegistrations.map((item) => item.event_id))];
 
       if (allRegistrations.length === 0 || eventIds.length === 0) {
@@ -101,22 +141,26 @@ export default function MyRegistrationsPage() {
           (registeredEvents ?? []).map((event) => [event.id, event])
         );
 
-        // Map registrations, not events, so separate bookings stay separate.
         const eventTickets = allRegistrations
           .map((registration) => {
             const event = eventById.get(registration.event_id);
             if (!event) return null;
 
             return {
-              ...(event as Omit<Event, "ticketId" | "ticketQuantity">),
+              ...(event as Omit<
+                EventTicket,
+                "ticketId" | "ticketQuantity" | "checkedIn" | "checkedInAt"
+              >),
               ticketId: registration.id,
               ticketQuantity: Math.max(
                 1,
                 Number(registration.ticket_quantity) || 1
               ),
+              checkedIn: Boolean(registration.checked_in),
+              checkedInAt: registration.checked_in_at ?? null,
             };
           })
-          .filter((ticket): ticket is Event => {
+          .filter((ticket): ticket is EventTicket => {
             if (!ticket) return false;
             const expiryTime = ticket.ends_at
               ? new Date(ticket.ends_at).getTime()
@@ -173,20 +217,20 @@ export default function MyRegistrationsPage() {
     return `CP-${id.replace(/-/g, "").toUpperCase()}`;
   }
 
+  function getTicketPath(ticket: EventTicket) {
+    return `/ticket/${encodeURIComponent(ticket.ticketId)}?eventId=${encodeURIComponent(ticket.id)}&ticketQuantity=${ticket.ticketQuantity}`;
+  }
+
   function printTicket(ticketId: string) {
-    // State first selects one ticket; the print effect runs after React renders it.
     setTicketToPrint(ticketId);
   }
 
-  // Remove tickets shortly after their event end time, even if this page
-  // stays open. This only updates the page; it does not delete database rows.
+  // Hide tickets shortly after their event end time without deleting database rows.
   useEffect(() => {
     const removeExpiredTickets = () => {
       const now = Date.now();
       setEvents((currentEvents) =>
         currentEvents.filter((ticket) => {
-          // New events use ends_at. The starts_at fallback is only for older
-          // event records that were created before end times were available.
           const expiryTime = ticket.ends_at
             ? new Date(ticket.ends_at).getTime()
             : new Date(ticket.starts_at).getTime();
@@ -211,7 +255,6 @@ export default function MyRegistrationsPage() {
     };
 
     window.addEventListener("afterprint", restoreAfterPrint, { once: true });
-    // Wait for the selected-ticket attribute to render before opening print.
     requestAnimationFrame(() => window.print());
 
     return () => {
@@ -220,25 +263,43 @@ export default function MyRegistrationsPage() {
     };
   }, [ticketToPrint]);
 
+  const totalTickets = events.reduce(
+    (total, event) => total + event.ticketQuantity,
+    0
+  );
+
   return (
-    <main data-theme={theme} className="campuspass-registrations min-h-screen w-full overflow-x-hidden bg-[#f7f6fb] text-slate-900">
-      <header className="border-b border-slate-200 bg-white/90 print:hidden">
+    <main
+      data-theme={theme}
+      className="campuspass-registrations min-h-screen w-full overflow-x-hidden bg-[#f7f6fc] text-[#242238]"
+    >
+      <header className="border-b border-slate-200/80 bg-white/95 backdrop-blur-md print:hidden">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-4 sm:px-5 sm:py-5">
-          <Link href="/" className="w-fit text-2xl font-black tracking-tight">
-            Campus<span className="text-violet-600">Pass</span>
+          <Link href="/" className="brand w-fit">
+            <span className="brand-icon">c.</span>
+            campus<span>pass</span>
           </Link>
 
           <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:gap-3">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="min-h-10 rounded-xl border border-slate-200 px-3 py-2 text-sm font-semibold transition hover:border-violet-400"
+            >
+              {theme === "dark" ? "☀ Light" : "☾ Dark"}
+            </button>
+
             <Link
               href="/"
-              className="min-h-11 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-center text-sm font-semibold transition hover:bg-slate-100 sm:flex-none sm:px-4"
+              className="min-h-10 flex-1 rounded-xl border border-slate-200 px-3 py-2 text-center text-sm font-semibold transition hover:border-violet-400 sm:flex-none sm:px-4"
             >
               Browse events
             </Link>
 
             <button
+              type="button"
               onClick={handleSignOut}
-              className="min-h-11 flex-1 rounded-xl bg-white px-3 py-2 text-sm font-semibold text-slate-950 transition hover:bg-violet-100 sm:flex-none sm:px-4"
+              className="min-h-10 flex-1 rounded-xl bg-[#a99bff] px-3 py-2 text-sm font-bold text-[#141222] transition hover:brightness-105 sm:flex-none sm:px-4"
             >
               Sign out
             </button>
@@ -248,7 +309,7 @@ export default function MyRegistrationsPage() {
 
       <section className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-5 sm:py-12">
         <div className="mb-6 sm:mb-8 print:hidden">
-          <p className="mb-2 text-sm font-semibold uppercase tracking-[0.2em] text-violet-600">
+          <p className="mb-2 text-xs font-extrabold uppercase tracking-[0.2em] text-violet-600">
             Your CampusPass account
           </p>
 
@@ -257,7 +318,8 @@ export default function MyRegistrationsPage() {
           </h1>
 
           <p className="mt-3 text-slate-600">
-            Your event registrations and digital tickets, all in one place.
+            Your upcoming event bookings and scan-ready QR tickets, all in one
+            place.
           </p>
 
           {userEmail && (
@@ -276,8 +338,9 @@ export default function MyRegistrationsPage() {
           >
             <p>{errorMessage}</p>
             <button
+              type="button"
               onClick={() => window.location.reload()}
-              className="mt-4 rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold hover:bg-red-50"
+              className="mt-4 rounded-lg border border-red-200 px-4 py-2 text-sm font-semibold hover:bg-red-100"
             >
               Try again
             </button>
@@ -291,171 +354,229 @@ export default function MyRegistrationsPage() {
             <h2 className="text-xl font-bold">No upcoming registrations</h2>
 
             <p className="mx-auto mt-2 max-w-md text-slate-600">
-              Explore campus events and register for the ones you like.
-              Your registrations and tickets will appear here.
+              Explore campus events and register for the ones you like. Your QR
+              tickets will appear right here.
             </p>
 
             <Link
               href="/"
-              className="mt-6 inline-flex rounded-xl bg-violet-500 px-5 py-3 font-bold text-slate-950 transition hover:bg-violet-600"
+              className="mt-6 inline-flex rounded-xl bg-[#a99bff] px-5 py-3 font-bold text-[#141222] transition hover:brightness-105"
             >
-              Explore events
+              Explore events ↗
             </Link>
           </div>
         ) : (
           <>
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 print:hidden">
               <h2 className="text-lg font-bold">Your event tickets</h2>
-              <span className="rounded-full bg-violet-100 px-3 py-1 text-sm font-semibold text-violet-700">
-                {events.reduce((total, event) => total + event.ticketQuantity, 0)} {events.reduce((total, event) => total + event.ticketQuantity, 0) === 1 ? "ticket" : "tickets"}
+              <span className="rounded-full bg-violet-100 px-3.5 py-1 text-sm font-semibold text-violet-700">
+                {totalTickets} {totalTickets === 1 ? "ticket" : "tickets"}
               </span>
             </div>
 
-            <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3 print:block">
-              {events.map((event) => (
-                <article
-                  key={event.ticketId}
-                  data-ticket-id={event.ticketId}
-                  data-print-selected={ticketToPrint === event.ticketId ? "true" : "false"}
-                  className="campuspass-ticket flex min-w-0 flex-col overflow-hidden rounded-2xl border border-violet-200 bg-white shadow-lg shadow-slate-200/70 print:mb-6 print:break-inside-avoid print:border-black print:bg-white print:text-black print:shadow-none"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-dashed border-slate-200 bg-violet-100 px-4 py-4 sm:px-5 print:border-black/30 print:bg-white">
-                    <span className="min-w-0 max-w-[65%] break-words text-xs font-black uppercase tracking-[0.14em] text-violet-700 sm:tracking-[0.18em] print:text-black">
-                      CampusPass · Digital Ticket
-                    </span>
-                    <span className="shrink-0 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-700 print:border print:border-black print:bg-white print:text-black">
-                      ✓ Registered
-                    </span>
-                  </div>
+            <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 print:block">
+              {events.map((event) => {
+                const ticketPath = getTicketPath(event);
+                const qrValue = qrOrigin ? `${qrOrigin}${ticketPath}` : "";
 
-                  <div className="flex min-w-0 flex-1 flex-col p-4 sm:p-5">
-                    <span className="mb-3 w-fit rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-slate-700 print:border print:border-black/20 print:bg-white print:text-black">
-                      {event.category || "Campus event"}
-                    </span>
-
-                    <h3 className="break-words text-xl font-black leading-tight sm:text-2xl print:text-black">
-                      {event.title}
-                    </h3>
-
-                    <p className="mt-3 break-words text-sm leading-6 text-slate-600 sm:line-clamp-3 print:text-black">
-                      {event.description || "No event description provided."}
-                    </p>
-
-                    <div className="mt-5 space-y-3 break-words text-sm text-slate-700 print:text-black">
-                      <p><span className="mr-2">📅</span>Starts: {formatDate(event.starts_at)}</p>
-                      {event.ends_at && (
-                        <p><span className="mr-2">⏰</span>Ends: {formatDate(event.ends_at)}</p>
-                      )}
-                      <p><span className="mr-2">📍</span>{event.venue || "Venue to be announced"}</p>
+                return (
+                  <article
+                    key={event.ticketId}
+                    data-ticket-id={event.ticketId}
+                    data-print-selected={
+                      ticketToPrint === event.ticketId ? "true" : "false"
+                    }
+                    className="campuspass-ticket flex min-w-0 flex-col overflow-hidden rounded-2xl border border-violet-200 bg-white shadow-lg shadow-slate-200/70 transition hover:-translate-y-0.5 print:mb-6 print:break-inside-avoid print:border-black print:bg-white print:text-black print:shadow-none"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-dashed border-slate-200 bg-violet-100 px-4 py-4 sm:px-5 print:border-black/30 print:bg-white">
+                      <span className="min-w-0 max-w-[62%] break-words text-xs font-black uppercase tracking-[0.14em] text-violet-700 print:text-black">
+                        CampusPass · QR Pass
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold print:border print:border-black print:bg-white print:text-black ${
+                          event.checkedIn
+                            ? "bg-emerald-200 text-emerald-900"
+                            : "bg-emerald-100 text-emerald-700"
+                        }`}
+                      >
+                        {event.checkedIn ? "✓ Checked in" : "✓ Ready for entry"}
+                      </span>
                     </div>
 
-                    <div className="mt-5 min-w-0 rounded-2xl border border-emerald-200 bg-emerald-50 px-3 py-3 sm:px-4 print:border-black print:bg-white">
-                      <p className="break-words text-base font-black text-emerald-800 sm:text-lg print:text-black">🎟️ {event.ticketQuantity} {event.ticketQuantity === 1 ? "Ticket" : "Tickets"} Booked</p>
-                      <p className="mt-1 text-xs text-emerald-700 print:text-black">This booking quantity is linked to your registration record.</p>
-                    </div>
+                    <div className="flex min-w-0 flex-1 flex-col p-4 sm:p-5">
+                      <span className="mb-3 w-fit rounded-full bg-violet-50 px-3 py-1 text-xs font-semibold text-slate-700 print:border print:border-black/20 print:bg-white print:text-black">
+                        {event.category || "Campus event"}
+                      </span>
 
-                    <div className="mt-4 min-w-0 rounded-xl border border-dashed border-violet-300 bg-violet-50 p-3 sm:p-4 print:border-black print:bg-white">
-                      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-slate-600 print:text-black">
-                        Unique booking / ticket ID
-                      </p>
-                      <p className="mt-2 break-all font-mono text-xs font-bold tracking-normal text-violet-700 sm:text-sm sm:tracking-wide print:text-black">
-                        {formatTicketId(event.ticketId)}
-                      </p>
-                      <p className="mt-2 text-xs text-slate-500 print:text-black">
-                        Keep this ID available for event check-in.
-                      </p>
-                    </div>
+                      <h3 className="break-words text-xl font-black leading-tight sm:text-2xl print:text-black">
+                        {event.title}
+                      </h3>
 
-                    <button
-                      type="button"
-                      onClick={() => printTicket(event.ticketId)}
-                      className="mt-5 min-h-12 w-full rounded-xl bg-violet-500 px-4 py-3 text-center text-sm font-bold text-slate-950 transition hover:bg-violet-600 print:hidden"
-                    >
-                      🖨️ View / Print ticket
-                    </button>
-                  </div>
-                </article>
-              ))}
+                      <p className="mt-2.5 break-words text-sm leading-6 text-slate-600 sm:line-clamp-2 print:text-black">
+                        {event.description || "No event description provided."}
+                      </p>
+
+                      <div className="mt-4 space-y-2 break-words text-sm text-slate-700 print:text-black">
+                        <p>
+                          <span className="mr-2">📅</span>
+                          Starts: {formatDate(event.starts_at)}
+                        </p>
+                        {event.ends_at && (
+                          <p>
+                            <span className="mr-2">⏰</span>
+                            Ends: {formatDate(event.ends_at)}
+                          </p>
+                        )}
+                        <p>
+                          <span className="mr-2">📍</span>
+                          {event.venue || "Venue to be announced"}
+                        </p>
+                      </div>
+
+                      <div className="mt-4 flex items-center gap-3.5 rounded-2xl border border-violet-200 bg-violet-50/70 p-3.5 print:border-black print:bg-white">
+                        <div className="qr-frame shrink-0 rounded-xl bg-white p-2 shadow-sm">
+                          {qrValue ? (
+                            <QRCodeSVG
+                              value={qrValue}
+                              size={96}
+                              level="M"
+                              includeMargin={false}
+                              bgColor="#FFFFFF"
+                              fgColor="#11101D"
+                              title={`QR code for ${event.title}`}
+                            />
+                          ) : (
+                            <div className="flex h-24 w-24 items-center justify-center text-[11px] text-slate-500">
+                              Loading QR...
+                            </div>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[11px] font-black uppercase tracking-[0.14em] text-violet-700 print:text-black">
+                            Scan-ready ticket
+                          </p>
+                          <p className="mt-1 text-sm font-bold leading-snug text-slate-900 print:text-black">
+                            {event.ticketQuantity}{" "}
+                            {event.ticketQuantity === 1 ? "Ticket" : "Tickets"}{" "}
+                            Booked
+                          </p>
+                          <p className="mt-1 text-xs leading-4 text-slate-600 print:text-black">
+                            {event.checkedIn && event.checkedInAt
+                              ? `Used ${formatDate(event.checkedInAt)}`
+                              : "Show this QR code to the organizer at the gate."}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-3.5 min-w-0 rounded-xl border border-dashed border-violet-300 bg-violet-50 p-3 print:border-black print:bg-white">
+                        <p className="text-[11px] font-semibold uppercase tracking-[0.15em] text-slate-600 print:text-black">
+                          Booking / ticket ID
+                        </p>
+                        <p className="mt-1.5 break-all font-mono text-xs font-bold text-violet-700 print:text-black">
+                          {formatTicketId(event.ticketId)}
+                        </p>
+                      </div>
+
+                      <div className="mt-auto grid grid-cols-2 gap-2.5 pt-4 print:hidden">
+                        <Link
+                          href={ticketPath}
+                          className="ticket-open-btn flex min-h-11 items-center justify-center rounded-xl border border-violet-300 bg-transparent px-3 py-2.5 text-center text-xs font-bold text-violet-700 transition hover:bg-violet-50"
+                        >
+                          Open ticket ↗
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => printTicket(event.ticketId)}
+                          className="ticket-print-btn min-h-11 rounded-xl bg-[#a99bff] px-3 py-2.5 text-center text-xs font-bold text-[#141222] transition hover:brightness-105"
+                        >
+                          🖨️ Print QR
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
             </div>
           </>
         )}
       </section>
+
       <style jsx global>{`
         .campuspass-registrations[data-theme="dark"] {
-          background: #10101b !important;
+          background: #0b0c16 !important;
           color: #f7f6ff !important;
         }
         .campuspass-registrations[data-theme="dark"] header {
-          background: rgba(20, 21, 37, .96) !important;
-          border-color: rgba(255,255,255,.12) !important;
+          background: rgba(14, 15, 27, 0.96) !important;
+          border-color: rgba(255, 255, 255, 0.1) !important;
         }
         .campuspass-registrations[data-theme="dark"] header a,
         .campuspass-registrations[data-theme="dark"] header button {
           color: #f7f6ff !important;
-          border-color: rgba(255,255,255,.18) !important;
+          border-color: rgba(255, 255, 255, 0.16) !important;
         }
-        .campuspass-registrations[data-theme="dark"] header button {
+        .campuspass-registrations[data-theme="dark"] header button:last-child {
           background: #a99bff !important;
-          color: #171525 !important;
+          color: #141222 !important;
+          border-color: transparent !important;
         }
         .campuspass-registrations[data-theme="dark"] .text-slate-900,
         .campuspass-registrations[data-theme="dark"] .text-slate-700,
         .campuspass-registrations[data-theme="dark"] .text-slate-600 {
-          color: #e7e5f2 !important;
+          color: #d8d6e8 !important;
         }
         .campuspass-registrations[data-theme="dark"] .text-slate-500 {
-          color: #aaa7c0 !important;
+          color: #9e9bb6 !important;
         }
         .campuspass-registrations[data-theme="dark"] .bg-white {
-          background: #191929 !important;
+          background: #141526 !important;
+        }
+        .campuspass-registrations[data-theme="dark"] .qr-frame {
+          background: #ffffff !important;
         }
         .campuspass-registrations[data-theme="dark"] .bg-violet-100,
-        .campuspass-registrations[data-theme="dark"] .bg-violet-50 {
-          background: rgba(169,155,255,.14) !important;
+        .campuspass-registrations[data-theme="dark"] .bg-violet-50,
+        .campuspass-registrations[data-theme="dark"] .bg-violet-50\\/70 {
+          background: rgba(169, 155, 255, 0.11) !important;
         }
         .campuspass-registrations[data-theme="dark"] .border-slate-200,
         .campuspass-registrations[data-theme="dark"] .border-violet-200,
         .campuspass-registrations[data-theme="dark"] .border-violet-300 {
-          border-color: rgba(169,155,255,.28) !important;
+          border-color: rgba(169, 155, 255, 0.25) !important;
         }
         .campuspass-registrations[data-theme="dark"] .campuspass-ticket {
-          background: #191929 !important;
+          background: #141526 !important;
           color: #f7f6ff !important;
-          border-color: rgba(169,155,255,.32) !important;
-          box-shadow: 0 18px 50px rgba(0,0,0,.22) !important;
+          border-color: rgba(169, 155, 255, 0.28) !important;
+          box-shadow: 0 20px 50px rgba(0, 0, 0, 0.34) !important;
         }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .bg-gradient-to-br {
-          background: linear-gradient(135deg, #24223a, #191929) !important;
+        .campuspass-registrations[data-theme="dark"] .text-violet-700,
+        .campuspass-registrations[data-theme="dark"] .text-violet-600 {
+          color: #beb2ff !important;
         }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .text-violet-700 {
-          color: #bdb2ff !important;
+        .campuspass-registrations[data-theme="dark"] .ticket-open-btn {
+          color: #d7cfff !important;
+          border-color: rgba(169, 155, 255, 0.35) !important;
+          background: rgba(169, 155, 255, 0.06) !important;
         }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .text-violet-700.bg-violet-50 {
-          color: #e0dbff !important;
+        .campuspass-registrations[data-theme="dark"] .ticket-open-btn:hover {
+          background: rgba(169, 155, 255, 0.14) !important;
         }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .text-slate-600,
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .text-slate-500 {
-          color: #b8b5ca !important;
-        }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .text-slate-900,
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .text-slate-700 {
-          color: #f7f6ff !important;
-        }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .bg-violet-100 {
-          background: rgba(169,155,255,.16) !important;
-        }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket .border-dashed {
-          border-color: rgba(169,155,255,.35) !important;
-        }
-        .campuspass-registrations[data-theme="dark"] .campuspass-ticket button {
+        .campuspass-registrations[data-theme="dark"] .ticket-print-btn {
           background: #a99bff !important;
-          color: #171525 !important;
+          color: #141222 !important;
         }
         @media print {
-          body { background: white !important; }
-          body * { visibility: hidden !important; }
+          body {
+            background: white !important;
+          }
+          body * {
+            visibility: hidden !important;
+          }
           .campuspass-ticket[data-print-selected="true"],
-          .campuspass-ticket[data-print-selected="true"] * { visibility: visible !important; }
+          .campuspass-ticket[data-print-selected="true"] * {
+            visibility: visible !important;
+          }
           .campuspass-ticket[data-print-selected="true"] {
             position: absolute !important;
             left: 0 !important;
@@ -471,8 +592,12 @@ export default function MyRegistrationsPage() {
             color: black !important;
             background: white !important;
           }
-          .campuspass-ticket[data-print-selected="false"] { display: none !important; }
-          @page { margin: 12mm; }
+          .campuspass-ticket[data-print-selected="false"] {
+            display: none !important;
+          }
+          @page {
+            margin: 12mm;
+          }
         }
       `}</style>
     </main>
